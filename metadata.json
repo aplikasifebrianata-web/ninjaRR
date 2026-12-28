@@ -1,0 +1,6 @@
+{
+  "name": "SIMRIS Dinsos PPPA Kab. Blora",
+  "description": "Aplikasi Manajemen & Identifikasi Risiko Pemerintah Daerah — Dinas Sosial, Pemberdayaan Perempuan dan Perlindungan Anak Kabupaten Blora",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
