@@ -14,6 +14,13 @@ import {
   saveAppData,
   validateImportedJson,
 } from './utils/storageAndCsv';
+import { testFirestoreConnection } from './utils/firebase';
+import {
+  formatFirestoreUserMessage,
+  loadWorkspaceFromFirestore,
+  saveChangedSectionsToFirestore,
+  SectionHashMap,
+} from './utils/firestoreSync';
 import { exportWorkbookToXlsx } from './utils/exportExcel';
 import { TopMegaNavbar } from './components/layout/TopMegaNavbar';
 import { DashboardPolicyView } from './components/sheets/DashboardPolicyView';
@@ -65,20 +72,74 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    saveAppData(data);
-  }, [data]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3600);
-    return () => clearTimeout(t);
-  }, [toast]);
+  const firestoreReadyRef = useRef(false);
+  const lastSyncedHashesRef = useRef<SectionHashMap | null>(null);
+  const firestoreErrorNotifiedRef = useRef(false);
+  const latestDataRef = useRef<RiskAppData>(data);
+  latestDataRef.current = data;
 
   const notify = (message: string, isError = false) => {
     setToast({ message, isError });
   };
+
+  // Initial Firestore connection check & workspace hydration
+  useEffect(() => {
+    let active = true;
+    const initFirestore = async () => {
+      try {
+        await testFirestoreConnection();
+        const loaded = await loadWorkspaceFromFirestore(latestDataRef.current);
+        if (!active) return;
+        lastSyncedHashesRef.current = loaded.hashes;
+        firestoreReadyRef.current = true;
+        firestoreErrorNotifiedRef.current = false;
+        if (loaded.existed) {
+          saveAppData(loaded.data);
+          setData(loaded.data);
+        }
+      } catch (err) {
+        if (!active) return;
+        // Enable subsequent debounced save retries, while notifying once if access is blocked
+        firestoreReadyRef.current = true;
+        if (!firestoreErrorNotifiedRef.current) {
+          firestoreErrorNotifiedRef.current = true;
+          notify(formatFirestoreUserMessage(err), true);
+        }
+      }
+    };
+    void initFirestore();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Save to local cache immediately and debounce diff-only sync to Firestore
+  useEffect(() => {
+    saveAppData(data);
+    if (!firestoreReadyRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      void saveChangedSectionsToFirestore(data, lastSyncedHashesRef.current)
+        .then(({ nextHashes }) => {
+          lastSyncedHashesRef.current = nextHashes;
+          firestoreErrorNotifiedRef.current = false;
+        })
+        .catch((err) => {
+          if (!firestoreErrorNotifiedRef.current) {
+            firestoreErrorNotifiedRef.current = true;
+            notify(formatFirestoreUserMessage(err), true);
+          }
+        });
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [data]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const breadcrumb = useMemo(() => SHEET_BREADCRUMB[activeSheet], [activeSheet]);
 
