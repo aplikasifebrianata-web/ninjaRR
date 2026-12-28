@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Compass,
+  Database,
   Download,
   FileSpreadsheet,
   FolderKanban,
@@ -46,6 +47,7 @@ interface TopMegaNavbarProps {
   onExportExcel: () => void;
   onExportJson: () => void;
   onTriggerImport: () => void;
+  onOpenDatabaseSync: () => void;
   onRequestReset: () => void;
 }
 
@@ -57,6 +59,7 @@ export const TopMegaNavbar: React.FC<TopMegaNavbarProps> = ({
   onExportExcel,
   onExportJson,
   onTriggerImport,
+  onOpenDatabaseSync,
   onRequestReset,
 }) => {
   const [megaOpen, setMegaOpen] = useState(false);
@@ -420,7 +423,19 @@ export const TopMegaNavbar: React.FC<TopMegaNavbarProps> = ({
                 </button>
 
                 {dataMenuOpen && (
-                  <div className="glass-mega anim-mega-enter absolute left-0 mt-3 w-56 rounded-2xl p-1.5">
+                  <div className="glass-mega anim-mega-enter absolute left-0 mt-3 w-60 rounded-2xl p-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDataMenuOpen(false);
+                        onOpenDatabaseSync();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-50/80"
+                    >
+                      <Database className="h-4 w-4 text-blue-600" />
+                      Sinkronisasi Database
+                    </button>
+                    <div className="my-1 border-t border-slate-200/70" />
                     <button
                       type="button"
                       onClick={() => {
@@ -754,6 +769,17 @@ export const TopMegaNavbar: React.FC<TopMegaNavbarProps> = ({
                       Helper: Risiko Prioritas
                     </span>
                     <span className="font-mono">{priorityCounts.total}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      onOpenDatabaseSync();
+                    }}
+                    className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/80 py-2 text-xs font-semibold text-indigo-800"
+                  >
+                    <Database className="h-3.5 w-3.5" />
+                    Sinkronisasi Database Firebase
                   </button>
                   <div className="mt-2 grid grid-cols-2 gap-2">
                     <button

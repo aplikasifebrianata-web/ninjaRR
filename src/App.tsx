@@ -14,10 +14,16 @@ import {
   saveAppData,
   validateImportedJson,
 } from './utils/storageAndCsv';
-import { testFirestoreConnection } from './utils/firebase';
 import {
-  formatFirestoreUserMessage,
+  getStoredDatabaseId,
+  setStoredDatabaseId,
+  testFirestoreConnection,
+} from './utils/firebase';
+import {
   loadWorkspaceFromFirestore,
+  parseFirestoreErrorDetails,
+  pullWorkspaceFromFirestore,
+  pushWorkspaceToFirestore,
   saveChangedSectionsToFirestore,
   SectionHashMap,
 } from './utils/firestoreSync';
@@ -40,6 +46,11 @@ import {
 import { HelperPriorityView } from './components/sheets/HelperPriorityView';
 import { LegalBasisView } from './components/sheets/LegalBasisView';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
+import {
+  DatabaseSyncModal,
+  SyncActionType,
+  SyncFeedback,
+} from './components/ui/DatabaseSyncModal';
 import {
   NavDirection,
   WorkflowStepNavigator,
@@ -69,41 +80,48 @@ export default function App() {
   const [navDirection, setNavDirection] = useState<NavDirection>('fade');
   const [exportingXlsx, setExportingXlsx] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [databaseId, setDatabaseId] = useState<string>(() => getStoredDatabaseId());
+  const [syncingAction, setSyncingAction] = useState<SyncActionType | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<SyncFeedback | null>(null);
   const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const firestoreReadyRef = useRef(false);
+  const firestoreConnectedRef = useRef(false);
   const lastSyncedHashesRef = useRef<SectionHashMap | null>(null);
-  const firestoreErrorNotifiedRef = useRef(false);
   const latestDataRef = useRef<RiskAppData>(data);
   latestDataRef.current = data;
+  const databaseIdRef = useRef<string>(databaseId);
+  databaseIdRef.current = databaseId;
 
   const notify = (message: string, isError = false) => {
     setToast({ message, isError });
   };
 
-  // Initial Firestore connection check & workspace hydration
+  // Silent startup Firestore connection check & hydration (never throws console errors on boot)
   useEffect(() => {
     let active = true;
     const initFirestore = async () => {
       try {
-        await testFirestoreConnection();
-        const loaded = await loadWorkspaceFromFirestore(latestDataRef.current);
+        const activeDbId = databaseIdRef.current;
+        const conn = await testFirestoreConnection(activeDbId);
+        if (!active || !conn.ok) return;
+
+        const loaded = await loadWorkspaceFromFirestore(latestDataRef.current, activeDbId);
         if (!active) return;
+
         lastSyncedHashesRef.current = loaded.hashes;
-        firestoreReadyRef.current = true;
-        firestoreErrorNotifiedRef.current = false;
+        firestoreConnectedRef.current = true;
+        setLastSyncedAt(new Date().toISOString());
         if (loaded.existed) {
           saveAppData(loaded.data);
           setData(loaded.data);
         }
-      } catch (err) {
-        if (!active) return;
-        // Enable subsequent debounced save retries, while notifying once if access is blocked
-        firestoreReadyRef.current = true;
-        if (!firestoreErrorNotifiedRef.current) {
-          firestoreErrorNotifiedRef.current = true;
-          notify(formatFirestoreUserMessage(err), true);
+      } catch {
+        // Keep local cache active; user can trigger manual sync from Kelola Data > Sinkronisasi Database
+        if (active) {
+          firestoreConnectedRef.current = false;
         }
       }
     };
@@ -113,27 +131,110 @@ export default function App() {
     };
   }, []);
 
-  // Save to local cache immediately and debounce diff-only sync to Firestore
+  // Save to local cache immediately and debounce diff-only sync to Firestore when connected
   useEffect(() => {
     saveAppData(data);
-    if (!firestoreReadyRef.current) return;
+    if (!firestoreConnectedRef.current) return;
 
     const timer = window.setTimeout(() => {
-      void saveChangedSectionsToFirestore(data, lastSyncedHashesRef.current)
-        .then(({ nextHashes }) => {
+      void saveChangedSectionsToFirestore(
+        data,
+        lastSyncedHashesRef.current,
+        databaseIdRef.current
+      )
+        .then(({ savedKeys, nextHashes }) => {
           lastSyncedHashesRef.current = nextHashes;
-          firestoreErrorNotifiedRef.current = false;
-        })
-        .catch((err) => {
-          if (!firestoreErrorNotifiedRef.current) {
-            firestoreErrorNotifiedRef.current = true;
-            notify(formatFirestoreUserMessage(err), true);
+          if (savedKeys.length > 0) {
+            setLastSyncedAt(new Date().toISOString());
           }
+        })
+        .catch(() => {
+          firestoreConnectedRef.current = false;
         });
     }, 1200);
 
     return () => window.clearTimeout(timer);
   }, [data]);
+
+  const handleChangeDatabaseId = (nextId: string) => {
+    setDatabaseId(nextId);
+    setStoredDatabaseId(nextId);
+    firestoreConnectedRef.current = false;
+    lastSyncedHashesRef.current = null;
+  };
+
+  const handleRunDatabaseSync = async (action: SyncActionType) => {
+    const activeDbId = setStoredDatabaseId(databaseIdRef.current);
+    setDatabaseId(activeDbId);
+    setSyncingAction(action);
+    setSyncFeedback(null);
+    try {
+      if (action === 'push') {
+        const res = await pushWorkspaceToFirestore(latestDataRef.current, activeDbId);
+        lastSyncedHashesRef.current = res.hashes;
+        firestoreConnectedRef.current = true;
+        setLastSyncedAt(new Date().toISOString());
+        const msg = `Berhasil menyimpan seluruh ${res.sectionsWritten} modul kertas kerja ke Cloud Firestore (ninjarr-521f9 / ${activeDbId}).`;
+        setSyncFeedback({ type: 'success', message: msg });
+        notify(msg);
+      } else if (action === 'pull') {
+        const pulled = await pullWorkspaceFromFirestore(latestDataRef.current, activeDbId);
+        firestoreConnectedRef.current = true;
+        if (!pulled.existed) {
+          const msg =
+            'Belum ada data tersimpan di Cloud Firestore. Gunakan tombol "Simpan ke Firebase (Push)" untuk mengunggah data saat ini.';
+          setSyncFeedback({ type: 'error', message: msg });
+          notify(msg, true);
+        } else {
+          lastSyncedHashesRef.current = pulled.hashes;
+          saveAppData(pulled.data);
+          setData(pulled.data);
+          setLastSyncedAt(new Date().toISOString());
+          const msg = `Berhasil memuat ${pulled.sectionsFound} modul kertas kerja terbaru dari Cloud Firestore.`;
+          setSyncFeedback({ type: 'success', message: msg });
+          notify(msg);
+        }
+      } else {
+        // Smart sync: save pending changes or full workspace if not synced yet, otherwise confirm latest cloud data
+        const { savedKeys, nextHashes } = await saveChangedSectionsToFirestore(
+          latestDataRef.current,
+          lastSyncedHashesRef.current,
+          activeDbId
+        );
+        firestoreConnectedRef.current = true;
+        lastSyncedHashesRef.current = nextHashes;
+        setLastSyncedAt(new Date().toISOString());
+
+        if (savedKeys.length > 0) {
+          const msg = `Sinkronisasi berhasil: ${savedKeys.length} modul kertas kerja telah diperbarui ke Cloud Firestore.`;
+          setSyncFeedback({ type: 'success', message: msg });
+          notify(msg);
+        } else {
+          const pulled = await pullWorkspaceFromFirestore(latestDataRef.current, activeDbId);
+          if (pulled.existed) {
+            lastSyncedHashesRef.current = pulled.hashes;
+            saveAppData(pulled.data);
+            setData(pulled.data);
+          }
+          const msg = 'Data lokal dan database Firebase Firestore sudah sinkron sepenuhnya.';
+          setSyncFeedback({ type: 'success', message: msg });
+          notify(msg);
+        }
+      }
+    } catch (err) {
+      firestoreConnectedRef.current = false;
+      const details = parseFirestoreErrorDetails(err);
+      setSyncFeedback({
+        type: 'error',
+        message: details.message,
+        technicalDetail: details.technicalDetail,
+        needsConsoleSetup: details.needsConsoleSetup,
+      });
+      notify(details.message, true);
+    } finally {
+      setSyncingAction(null);
+    }
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -229,6 +330,10 @@ export default function App() {
           notify('Backup JSON berhasil diunduh.');
         }}
         onTriggerImport={() => fileInputRef.current?.click()}
+        onOpenDatabaseSync={() => {
+          setSyncFeedback(null);
+          setSyncModalOpen(true);
+        }}
         onRequestReset={() => setResetConfirmOpen(true)}
       />
 
@@ -503,6 +608,21 @@ export default function App() {
           'Memasukkan register risiko strategis (1.1–1.4) & operasional (2.1–2.4)',
           'Menerapkan pewarnaan skor matriks & mengunduh berkas',
         ]}
+      />
+
+      {/* Firebase Database Sync Modal (Kelola Data > Sinkronisasi Database) */}
+      <DatabaseSyncModal
+        open={syncModalOpen}
+        data={data}
+        databaseId={databaseId}
+        syncingAction={syncingAction}
+        lastSyncedAt={lastSyncedAt}
+        feedback={syncFeedback}
+        onChangeDatabaseId={handleChangeDatabaseId}
+        onClose={() => setSyncModalOpen(false)}
+        onRunSync={(action) => {
+          void handleRunDatabaseSync(action);
+        }}
       />
 
       {/* Reset Seed Confirmation */}
