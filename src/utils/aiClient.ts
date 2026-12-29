@@ -62,11 +62,25 @@ async function postAiJson<T>(url: string, body: unknown): Promise<T> {
     // non-json error response
   }
   if (!res.ok) {
-    const errMsg =
-      typeof payload.error === 'string'
-        ? payload.error
-        : `Permintaan AI gagal (kode ${res.status}).`;
-    throw new Error(errMsg);
+    if (typeof payload.error === 'string' && payload.error.trim()) {
+      throw new Error(payload.error);
+    }
+    if (res.status === 404) {
+      throw new Error(
+        'Endpoint API AI tidak ditemukan (404). Pastikan folder api/ dan vercel.json sudah terdeploy ke Vercel.'
+      );
+    }
+    if (res.status === 413) {
+      throw new Error(
+        'Ukuran berkas terlalu besar untuk batas serverless Vercel (maks. ~3 MB). Kompres PDF atau unggah file Excel/CSV/TXT yang lebih ringkas.'
+      );
+    }
+    if (res.status === 504) {
+      throw new Error(
+        'Permintaan AI melewati batas waktu server (504). Silakan coba ulangi kembali.'
+      );
+    }
+    throw new Error(`Permintaan AI gagal (kode ${res.status}).`);
   }
   return payload as T;
 }
