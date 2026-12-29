@@ -55,11 +55,14 @@ async function postAiJson<T>(url: string, body: unknown): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+  const rawText = await res.text();
   let payload: Record<string, unknown> = {};
-  try {
-    payload = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // non-json error response
+  if (rawText.trim()) {
+    try {
+      payload = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      // non-json error response
+    }
   }
   if (!res.ok) {
     if (typeof payload.error === 'string' && payload.error.trim()) {
@@ -79,6 +82,14 @@ async function postAiJson<T>(url: string, body: unknown): Promise<T> {
       throw new Error(
         'Permintaan AI melewati batas waktu server (504). Silakan coba ulangi kembali.'
       );
+    }
+    const plainSnippet = rawText
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+    if (plainSnippet) {
+      throw new Error(`Permintaan AI gagal (kode ${res.status}): ${plainSnippet}`);
     }
     throw new Error(`Permintaan AI gagal (kode ${res.status}).`);
   }
